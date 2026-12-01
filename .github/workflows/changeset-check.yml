@@ -11,6 +11,9 @@ permissions:
 jobs:
   check:
     name: Check for changesets
+    # The version PR that changesets/action opens bumps package versions and adds no
+    # changeset, so `changeset status --since` would always fail there.
+    if: ${{ !startsWith(github.head_ref, 'changeset-release/') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
