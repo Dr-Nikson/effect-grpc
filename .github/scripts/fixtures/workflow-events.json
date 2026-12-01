@@ -72,5 +72,17 @@
       },
       "runs": false
     }
+  ],
+  "changesetCheckEvents": [
+    {
+      "name": "a pull request from a feature branch",
+      "github": { "event_name": "pull_request", "head_ref": "fix/server-bind-error" },
+      "runs": true
+    },
+    {
+      "name": "the version pull request from changeset-release/master",
+      "github": { "event_name": "pull_request", "head_ref": "changeset-release/master" },
+      "runs": false
+    }
   ]
 }

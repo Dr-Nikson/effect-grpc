@@ -13,10 +13,17 @@ const readWorkflow = (name) =>
 const workflows = readdirSync(new URL("../workflows/", import.meta.url))
   .filter((file) => file.endsWith(".yml"))
   .map((file) => [file, readWorkflow(file)]);
+const changesetCheck = readWorkflow("changeset-check.yml");
 const release = readWorkflow("release.yml");
 const snapshot = readWorkflow("snapshot-release.yml");
 const events = readJson("./fixtures/workflow-events.json");
 const associations = readJson("./fixtures/comment-associations.json");
+
+for (const { name, github, runs: expected } of events.changesetCheckEvents) {
+  test(`changeset-check.yml ${expected ? "checks" : "skips"} ${name}`, () => {
+    assert.equal(runs(changesetCheck.jobs.check.if, { github }), expected);
+  });
+}
 
 for (const { name, workflow_run, runs: expected } of events.releaseRuns) {
   test(`release.yml ${expected ? "starts" : "skips"} the version job for ${name}`, () => {
