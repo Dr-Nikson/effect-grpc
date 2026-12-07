@@ -1,6 +1,7 @@
 // packages/effect-grpc/src/server.internal.ts
 import {
   Cause,
+  Deferred,
   Effect,
   ExecutionStrategy,
   Exit,
@@ -208,55 +209,43 @@ const boundAddress = (server: http2.Http2Server): Effect.Effect<T.GrpcServerAddr
 };
 
 /**
- * Listens outside the acquire step of the server's acquireRelease, so interruption can stop a listen
- * that never completes. Closing the server makes Node drop a pending host lookup instead of binding.
- *
- * Once the server listens, `onServerError` takes over its `'error'` event in the same turn. Node
- * turns an `'error'` event that nobody listens to into an uncaught exception, and a listening server
- * emits one when it fails to accept a connection.
+ * Creates the server and calls `listen()` in the acquire step, so the release always closes a server
+ * that has already started to listen, even in a scope that is already closed. The listeners stay
+ * until `'close'`, and `bound` keeps the first outcome they report: the address, the bind error, or
+ * an interrupt on `'close'`.
  */
-const awaitListening = (
-  server: http2.Http2Server,
+const startServer = (
+  handler: RequestListener,
   options: ListenOptions,
+  bound: Deferred.Deferred<T.GrpcServerAddress, T.GrpcServerBindError>,
   onServerError: (error: Error) => void,
-): Effect.Effect<T.GrpcServerAddress, T.GrpcServerBindError> =>
-  Effect.async((resume) => {
-    function detach() {
-      server
-        .off("listening", onListening)
-        .off("error", onError)
-        .off("close", onClosedBeforeListening);
-    }
-    function settle(outcome: Effect.Effect<T.GrpcServerAddress, T.GrpcServerBindError>) {
-      detach();
-      resume(outcome);
-    }
-    function onListening() {
-      server.on("error", onServerError);
-      settle(boundAddress(server));
-    }
-    function onError(cause: Error) {
-      settle(Effect.fail(bindError(options, cause)));
-    }
-    function onClosedBeforeListening() {
-      settle(Effect.interrupt);
-    }
+): http2.Http2Server => {
+  const server = http2.createServer(handler);
+  function onListening() {
+    Deferred.unsafeDone(bound, boundAddress(server));
+  }
+  function onError(cause: Error) {
+    if (server.listening) onServerError(cause);
+    else Deferred.unsafeDone(bound, Effect.fail(bindError(options, cause)));
+  }
+  function onClose() {
+    server.off("listening", onListening).off("error", onError).off("close", onClose);
+    Deferred.unsafeDone(bound, Effect.interrupt);
+  }
 
-    server
-      .once("listening", onListening)
-      .once("error", onError)
-      .once("close", onClosedBeforeListening);
-    try {
-      server.listen({ host: options.host, port: options.port });
-    } catch (cause) {
-      settle(Effect.fail(bindError(options, cause)));
-    }
-    return Effect.sync(() => {
-      detach();
-      server.close();
-    });
-  });
+  server.on("listening", onListening).on("error", onError).on("close", onClose);
+  try {
+    server.listen({ host: options.host, port: options.port });
+  } catch (cause) {
+    Deferred.unsafeDone(bound, Effect.fail(bindError(options, cause)));
+  }
+  return server;
+};
 
+/**
+ * Closes the server and waits for `'close'`, the last event Node emits for it, so nothing reaches
+ * the server after its scope closes.
+ */
 const stopServer = (server: http2.Http2Server): Effect.Effect<unknown> =>
   server.listening ?
     Effect.gen(function* () {
@@ -266,7 +255,9 @@ const stopServer = (server: http2.Http2Server): Effect.Effect<unknown> =>
         server.close(() => resume(Effect.logInfo("gRPC server stopped")));
       });
     })
-  : Effect.sync(() => server.close());
+  : Effect.async((resume) => {
+      server.close(() => resume(Effect.void));
+    });
 
 /**
  * Closing a scope that `Scope.fork` made also removes it from its parent, so an `effect` that fails
@@ -317,11 +308,12 @@ class EffectGrpcServerLive<in Services, Ctx> implements T.GrpcServer<Services> {
       };
 
       const startup = Effect.gen(function* () {
-        const server = yield* Effect.acquireRelease(
-          Effect.sync(() => http2.createServer(handler)),
+        const bound = yield* Deferred.make<T.GrpcServerAddress, T.GrpcServerBindError>();
+        yield* Effect.acquireRelease(
+          Effect.sync(() => startServer(handler, options, bound, reportServerError)),
           stopServer,
         );
-        const address = yield* awaitListening(server, options, reportServerError);
+        const address = yield* Deferred.await(bound);
         yield* Effect.logInfo(`gRPC server listening on ${address.url}`);
 
         return address;
@@ -363,18 +355,17 @@ export class ConnectEsGprcServerBuilder<Ctx, Services>
   implements T.GrpcServerBuilder<Ctx, Services>
 {
   constructor(
-    public readonly transformCtx: (
+    private readonly transformCtx: (
       handlerCtx: HandlerContext,
     ) => Effect.Effect<Ctx, GrpcException.GrpcException>,
-    public readonly services: Record<string, T.GrpcService<any, any, Ctx>>,
+    private readonly services: Record<string, T.GrpcService<any, any, Ctx>>,
   ) {}
 
   static get empty(): T.GrpcServerBuilder<unknown, never> {
     return new ConnectEsGprcServerBuilder<unknown, never>(() => Effect.succeed(undefined), {});
   }
 
-  withContextTransformer<This extends T.GrpcServerBuilder<Ctx, Services>, Ctx1>(
-    this: This,
+  withContextTransformer<Ctx1>(
     f: (originalCtx: HandlerContext, ctx: Ctx) => Effect.Effect<Ctx1, GrpcException.GrpcException>,
   ): T.GrpcServerBuilder<Ctx1, never> {
     return new ConnectEsGprcServerBuilder<Ctx1, never>(
@@ -393,10 +384,9 @@ export class ConnectEsGprcServerBuilder<Ctx, Services>
     });
   }
 
-  build<This extends T.GrpcServerBuilder<Ctx, Services>>(
-    this: This,
-    { readMaxBytes = grpcDefaultMaxReceiveMessageBytes }: T.GrpcServerOptions = {},
-  ): T.GrpcServer<Services> {
+  build({
+    readMaxBytes = grpcDefaultMaxReceiveMessageBytes,
+  }: T.GrpcServerOptions = {}): T.GrpcServer<Services> {
     if (!Number.isInteger(readMaxBytes) || readMaxBytes < 1 || readMaxBytes > largestReadMaxBytes) {
       throw new Cause.IllegalArgumentException(
         `readMaxBytes must be an integer from 1 to ${largestReadMaxBytes}, got ${readMaxBytes}`,
