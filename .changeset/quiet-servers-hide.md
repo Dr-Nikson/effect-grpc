@@ -4,7 +4,7 @@
 
 Keep the process running when an interrupt stops `listen` on a taken port, hide the builder's fields, and export the executor types (#63)
 
-When an interrupt stops `listen` on a taken port, for example because a sibling layer failed while the server layer started, the process keeps running. `listen` keeps an `'error'` listener on the HTTP/2 server for the server's whole life, so the `EADDRINUSE` that Node reports afterwards is never an uncaught exception.
+When an interrupt stops `listen` on a taken port, for example because a sibling layer failed while the server layer started, the process keeps running. The scope that `listen` ran in closes only after Node has closed the HTTP/2 server, so the server does not outlive the scope, and the `EADDRINUSE` that Node reports after the interrupt is never an uncaught exception.
 
 The client no longer logs at INFO when it releases its HTTP/2 session.
 
