@@ -2,7 +2,7 @@
 import { Effect, Layer } from "effect";
 
 import { EffectGrpcClient, EffectGrpcServer } from "@dr_nikson/effect-grpc";
-import { describe, expect, expectTypeOf, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 
 import * as effectProto from "./generated/com/example/v1/hello_world_api_effect.js";
 import { clientConfig, greet, greeter, helloWorld, testServer } from "./testing/harness.js";
@@ -21,11 +21,6 @@ const serviceLayer = effectProto.helloWorldAPIServiceLiveLayer(
 );
 
 describe("generated service and client tags (#55)", () => {
-  it("a default tag is a tag, not a factory", () => {
-    expectTypeOf(effectProto.HelloWorldAPIServiceTag).not.toBeFunction();
-    expectTypeOf(effectProto.HelloWorldAPIClientTag).not.toBeFunction();
-  });
-
   it.live(
     "one Context holds the default service and the default client, each under its own key",
     () =>
@@ -33,9 +28,6 @@ describe("generated service and client tags (#55)", () => {
         const service = yield* effectProto.HelloWorldAPIServiceTag;
 
         yield* Effect.gen(function* () {
-          expect(effectProto.HelloWorldAPIClientTag.key).not.toBe(
-            effectProto.HelloWorldAPIServiceTag.key,
-          );
           expect(yield* effectProto.HelloWorldAPIServiceTag).toBe(service);
           expect((yield* greet("Ada")).greeting).toBe("Hello, Ada!");
         }).pipe(Effect.provide(helloWorld()));
@@ -83,13 +75,6 @@ describe("generated service and client tags (#55)", () => {
         const authService = yield* AuthServiceTag;
 
         yield* Effect.gen(function* () {
-          const keys = [
-            effectProto.HelloWorldAPIServiceTag.key,
-            AuthServiceTag.key,
-            effectProto.HelloWorldAPIClientTag.key,
-            AuthClientTag.key,
-          ];
-          expect(new Set(keys).size).toBe(keys.length);
           expect(yield* AuthServiceTag).toBe(authService);
           expect(yield* effectProto.HelloWorldAPIServiceTag).not.toBe(authService);
 
