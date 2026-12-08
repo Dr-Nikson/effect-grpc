@@ -17,6 +17,16 @@ describe("generated client calls", () => {
     }).pipe(Effect.provide(helloWorld())),
   );
 
+  it.live(
+    "returns the greeting for an empty name when getGreeting gets an empty request (#28)",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* HelloWorldAPIClientTag;
+
+        expect((yield* client.getGreeting({}, {})).greeting).toBe("Hello, !");
+      }).pipe(Effect.provide(helloWorld())),
+  );
+
   it.live("dies with the code and message of the GrpcException that the handler failed with", () =>
     Effect.gen(function* () {
       const refusal = yield* connectErrorOf(faceTheError("TestUser"));
