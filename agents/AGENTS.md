@@ -106,7 +106,8 @@ IMPORTANT: refer to the best practices and coding standards described in @agents
 
 ### Testing
 - Use Vitest as the test runner (`vitest.config.ts`)
-- Implement type testing with `*.test-d.ts` files for type-level assertions
+- Test only behavior a user of the generated code can observe, and test it through the generated code, never through a hand-written copy of it.
+- A type test (`*.test-d.ts`) is code that user would write. Code that must compile is the test. Code that must not compile gets `// @ts-expect-error <the mistake it catches>`. Never assert what a type is (`toEqualTypeOf`, `toMatchTypeOf`, `toBeAny` and the like): such a check only restates the source, stays green when the behavior breaks, and fails on changes no user sees, such as a new optional parameter.
 - Test files must be colocated with their corresponding module files within the `src` directory.
 - Use Vitest's typecheck-only mode for type testing:
   ```bash
