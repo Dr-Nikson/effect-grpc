@@ -1,6 +1,6 @@
 {
   "name": "@dr_nikson/effect-grpc",
-  "version": "3.0.0-alpha.6",
+  "version": "3.0.0",
   "description": "gRPC and Protobuf capabilities for the Effect ecosystem",
   "private": false,
   "type": "module",
@@ -16,6 +16,9 @@
   },
   "license": "MIT",
   "author": "dr_nikson",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "files": [
     "dist",
     "bin"
@@ -71,16 +74,15 @@
     "@bufbuild/protobuf": "catalog:",
     "@bufbuild/protoc-gen-es": "catalog:",
     "@connectrpc/connect": "catalog:",
-    "@effect/cluster": "catalog:",
-    "@effect/experimental": "catalog:",
     "@effect/opentelemetry": "catalog:",
-    "@effect/platform": "catalog:",
     "@effect/platform-node": "catalog:",
-    "@effect/rpc": "catalog:",
-    "@effect/sql": "catalog:",
     "@effect/vitest": "catalog:",
-    "@effect/workflow": "catalog:",
+    "@opentelemetry/api-logs": "catalog:",
+    "@opentelemetry/resources": "catalog:",
+    "@opentelemetry/sdk-logs": "catalog:",
+    "@opentelemetry/sdk-metrics": "catalog:",
     "@opentelemetry/sdk-trace-base": "catalog:",
+    "@opentelemetry/sdk-trace-node": "catalog:",
     "effect": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

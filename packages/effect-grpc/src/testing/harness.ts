@@ -1,15 +1,14 @@
 // packages/effect-grpc/src/testing/harness.ts
-import { Cause, Context, Effect, Layer, Option } from "effect";
+import { Cause, Context, Effect, Layer, Option, Result } from "effect";
 
 import { Code, ConnectError } from "@connectrpc/connect";
 import { EffectGrpcClient, EffectGrpcServer, GrpcException } from "@dr_nikson/effect-grpc";
 
 import * as effectProto from "../generated/com/example/v1/hello_world_api_effect.js";
 
-export class TestServer extends Context.Tag("@dr_nikson/effect-grpc/testing/TestServer")<
-  TestServer,
-  EffectGrpcServer.GrpcServerAddress
->() {}
+export class TestServer extends Context.Service<TestServer, EffectGrpcServer.GrpcServerAddress>()(
+  "@dr_nikson/effect-grpc/testing/TestServer",
+) {}
 
 export interface Listen {
   readonly host: string;
@@ -23,13 +22,13 @@ export const testServer = <R>(
   build: Effect.Effect<EffectGrpcServer.GrpcServer<never>, never, R>,
   listen: Listen = freePort,
 ): Layer.Layer<TestServer, EffectGrpcServer.GrpcServerBindError, R> =>
-  Layer.scoped(
+  Layer.effect(
     TestServer,
     Effect.flatMap(build, (server) => server.listen(listen)),
   );
 
 export const clientConfig = <Service extends string>(
-  tag: Context.Tag<
+  tag: Context.Service<
     EffectGrpcClient.GrpcClientConfig<Service>,
     EffectGrpcClient.GrpcClientConfig<Service>
   >,
@@ -89,5 +88,7 @@ export const connectErrorOf = <A, R>(call: Effect.Effect<A, never, R>) =>
   call.pipe(
     Effect.sandbox,
     Effect.flip,
-    Effect.map((cause) => Option.map(Cause.dieOption(cause), ConnectError.from)),
+    Effect.map((cause) =>
+      Option.map(Result.getSuccess(Cause.findDefect(cause)), ConnectError.from),
+    ),
   );

@@ -16,30 +16,27 @@ import {
   testServer,
 } from "./testing/harness.js";
 
-class ServerLogs extends Context.Tag("ServerLogs")<
+class ServerLogs extends Context.Service<
   ServerLogs,
   MutableRef.MutableRef<ReadonlyArray<string>>
->() {}
+>()("ServerLogs") {}
 
 const textOf = (message: unknown): string =>
   (Arr.isArray(message) ? message : [message]).map(String).join(" ");
 
-const capturingLogs = Layer.unwrapEffect(
+const capturingLogs = Layer.unwrap(
   Effect.sync(() => {
     const lines = MutableRef.make<ReadonlyArray<string>>([]);
     const logger = Logger.make(({ message }) => {
       MutableRef.update(lines, Arr.append(textOf(message)));
     });
-    return Layer.merge(
-      Logger.replace(Logger.defaultLogger, logger),
-      Layer.succeed(ServerLogs, lines),
-    );
+    return Layer.merge(Logger.layer([logger]), Layer.succeed(ServerLogs, lines));
   }),
 );
 
 const loggedLines = Effect.map(ServerLogs, MutableRef.get);
 
-const afterQueuedNodeEvents = Effect.async<void>((resume) => {
+const afterQueuedNodeEvents = Effect.callback<void>((resume) => {
   const immediate = setImmediate(() => resume(Effect.void));
   return Effect.sync(() => clearImmediate(immediate));
 });
@@ -72,23 +69,21 @@ const visitCountingServer = testServer(
 );
 
 describe("GrpcServer.listen", () => {
-  it.scopedLive(
-    "binds a free port for port 0, reports it, and serves the generated client there",
-    () =>
-      Effect.gen(function* () {
-        const address = yield* TestServer;
+  it.live("binds a free port for port 0, reports it, and serves the generated client there", () =>
+    Effect.gen(function* () {
+      const address = yield* TestServer;
 
-        expect(address.port).toBeGreaterThan(0);
-        expect(address).toEqual({
-          host: "127.0.0.1",
-          port: address.port,
-          url: `http://127.0.0.1:${address.port}`,
-        });
-        expect((yield* greet("Ada")).greeting).toBe("Hello, Ada!");
-      }).pipe(Effect.provide(helloWorld())),
+      expect(address.port).toBeGreaterThan(0);
+      expect(address).toEqual({
+        host: "127.0.0.1",
+        port: address.port,
+        url: `http://127.0.0.1:${address.port}`,
+      });
+      expect((yield* greet("Ada")).greeting).toBe("Hello, Ada!");
+    }).pipe(Effect.provide(helloWorld())),
   );
 
-  it.scopedLive(
+  it.live(
     "stops when its scope closes, logs that it stops, frees its port, and a server on that port then serves",
     () =>
       Effect.gen(function* () {
@@ -106,7 +101,7 @@ describe("GrpcServer.listen", () => {
       }).pipe(Effect.provide(capturingLogs)),
   );
 
-  it.scopedLive("names the bound url in its ready line, with brackets around an IPv6 address", () =>
+  it.live("names the bound url in its ready line, with brackets around an IPv6 address", () =>
     Effect.gen(function* () {
       const ipv4 = yield* TestServer;
       const ipv6 = yield* TestServer.pipe(
@@ -120,7 +115,7 @@ describe("GrpcServer.listen", () => {
     }).pipe(Effect.provide(helloWorldServer()), Effect.provide(capturingLogs)),
   );
 
-  it.scopedLive(
+  it.live(
     "fails with AddressInUse within a second when the port is taken, logs no server line for it, and the first server keeps serving",
     () =>
       Effect.gen(function* () {
@@ -146,7 +141,7 @@ describe("GrpcServer.listen", () => {
       }).pipe(Effect.provide(helloWorld()), Effect.provide(capturingLogs)),
   );
 
-  it.scopedLive.each([
+  it.live.each([
     {
       reason: "InvalidPort",
       at: "a port above 65535",
@@ -171,7 +166,7 @@ describe("GrpcServer.listen", () => {
       }),
   );
 
-  it.scopedLive(
+  it.live(
     "keeps the process up when a failing sibling layer interrupts a listen on a taken port",
     () =>
       Effect.gen(function* () {
