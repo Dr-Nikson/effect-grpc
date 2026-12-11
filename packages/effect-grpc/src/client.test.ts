@@ -1,11 +1,22 @@
 // packages/effect-grpc/src/client.test.ts
-import { Effect, Option } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import { Code } from "@connectrpc/connect";
+import { EffectGrpcClient } from "@dr_nikson/effect-grpc";
 import { describe, expect, it } from "@effect/vitest";
 
-import { HelloWorldAPIClientTag } from "./generated/com/example/v1/hello_world_api_effect.js";
-import { connectErrorOf, greet, helloWorld } from "./testing/harness.js";
+import {
+  HelloWorldAPIClientTag,
+  HelloWorldAPIConfigTag,
+} from "./generated/com/example/v1/hello_world_api_effect.js";
+import { HelloWorldAPI } from "./generated/com/example/v1/hello_world_api_pb.js";
+import {
+  clientConfig,
+  connectErrorOf,
+  greet,
+  helloWorld,
+  helloWorldServer,
+} from "./testing/harness.js";
 
 const faceTheError = (name: string) =>
   Effect.flatMap(HelloWorldAPIClientTag, (client) => client.faceTheError({ name }, {}));
@@ -38,5 +49,27 @@ describe("generated client calls", () => {
         }),
       );
     }).pipe(Effect.provide(helloWorld())),
+  );
+});
+
+describe("GrpcClientRuntime.makeExecutor", () => {
+  it.scopedLive("makes an executor whose call without meta gets the reply", () =>
+    Effect.gen(function* () {
+      const runtime = yield* EffectGrpcClient.GrpcClientRuntime;
+      const config = yield* HelloWorldAPIConfigTag;
+      const executor = yield* runtime.makeExecutor(HelloWorldAPI, ["getGreeting"], config);
+
+      expect((yield* executor.getGreeting({ name: "Ada" })).greeting).toBe("Hello, Ada!");
+    }).pipe(
+      // The server enters the test's scope before the executor, so the scope stops it last.
+      Effect.provide(
+        Layer.extendScope(
+          Layer.merge(
+            clientConfig(HelloWorldAPIConfigTag),
+            EffectGrpcClient.liveGrpcClientRuntimeLayer(),
+          ).pipe(Layer.provide(helloWorldServer())),
+        ),
+      ),
+    ),
   );
 });

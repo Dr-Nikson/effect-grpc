@@ -1,9 +1,9 @@
 // packages/effect-grpc/src/grpcException.test.ts
 import { Effect } from "effect";
 import { inspect } from "node:util";
-import { describe, expect, it } from "vitest";
 
 import { Code, ConnectError } from "@connectrpc/connect";
+import { describe, expect, it } from "@effect/vitest";
 
 import * as GrpcException from "./grpcException.js";
 
@@ -132,22 +132,25 @@ describe("GrpcException as text", () => {
 });
 
 describe("GrpcException in an Effect", () => {
-  it("fails the Effect with itself when yielded, and Effect.catchTag catches it by its tag", () =>
-    Effect.gen(function* () {
-      const error = GrpcException.create(Code.FailedPrecondition, "Face the consequences!");
+  it.effect(
+    "fails the Effect with itself when yielded, and Effect.catchTag catches it by its tag",
+    () =>
+      Effect.gen(function* () {
+        const error = GrpcException.create(Code.FailedPrecondition, "Face the consequences!");
 
-      const failure = yield* Effect.flip(
-        Effect.gen(function* () {
-          return yield* error;
-        }),
-      );
-      const caughtCode = yield* Effect.fail(error).pipe(
-        Effect.catchTag("@dr_nikson/effect-grpc/grpcException/GrpcException", (caught) =>
-          Effect.succeed(caught.code),
-        ),
-      );
+        const failure = yield* Effect.flip(
+          Effect.gen(function* () {
+            return yield* error;
+          }),
+        );
+        const caughtCode = yield* Effect.fail(error).pipe(
+          Effect.catchTag("@dr_nikson/effect-grpc/grpcException/GrpcException", (caught) =>
+            Effect.succeed(caught.code),
+          ),
+        );
 
-      expect(failure).toBe(error);
-      expect(caughtCode).toBe(Code.FailedPrecondition);
-    }).pipe(Effect.runPromise));
+        expect(failure).toBe(error);
+        expect(caughtCode).toBe(Code.FailedPrecondition);
+      }),
+  );
 });

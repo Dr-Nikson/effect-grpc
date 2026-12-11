@@ -1,5 +1,5 @@
 // packages/effect-grpc/src/testing/rawHttp2.ts
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Context, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 import http2 from "node:http2";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
@@ -14,15 +14,20 @@ export type Protocol = "grpc" | "grpc-web" | "connect";
 
 export interface RawRequest {
   readonly protocol: Protocol;
-  readonly authority: string;
+  /** When omitted, the request carries the authority that Node takes from the session URL. */
+  readonly authority?: string;
   readonly header?: ":authority" | "host" | undefined;
   readonly name?: string;
+  /** Sent as the request's `grpc-timeout`. */
+  readonly deadline?: Duration.DurationInput | undefined;
 }
 
 export interface RawReply {
   readonly httpStatus: Option.Option<number>;
   /** The gRPC status code of a gRPC or gRPC-web reply, or the error code of a Connect reply. */
   readonly status: Option.Option<string>;
+  /** The decoded grpc-message of a gRPC or gRPC-web reply, or the message of a Connect error. */
+  readonly message: Option.Option<string>;
   readonly greeting: Option.Option<string>;
 }
 
@@ -89,14 +94,19 @@ const exchange = (stream: http2.ClientHttp2Stream, body: Buffer): Stream.Stream<
   );
 
 const ConnectBody = Schema.parseJson(
-  Schema.Struct({ greeting: Schema.optional(Schema.String), code: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    greeting: Schema.optional(Schema.String),
+    code: Schema.optional(Schema.String),
+    message: Schema.optional(Schema.String),
+  }),
 );
 
 const connectReply = ({ headers, body }: Response) =>
   Schema.decodeUnknown(ConnectBody)(body.toString("utf8")).pipe(
-    Effect.map(({ greeting, code }) => ({
+    Effect.map(({ greeting, code, message }) => ({
       httpStatus: Option.fromNullable(headers[":status"]),
       status: Option.fromNullable(code),
+      message: Option.fromNullable(message),
       greeting: Option.fromNullable(greeting),
     })),
   );
@@ -104,37 +114,50 @@ const connectReply = ({ headers, body }: Response) =>
 // The first frame of a gRPC or gRPC-web body is the message. A gRPC-web body ends with a second
 // frame that carries the trailers, so the message is cut by its length prefix.
 const grpcReply = ({ headers, trailers, body }: Response) =>
-  Effect.sync(() => ({
-    httpStatus: Option.fromNullable(headers[":status"]),
-    status: Option.firstSomeOf([
-      Option.fromNullable(headers["grpc-status"]),
-      Option.fromNullable(trailers["grpc-status"]),
-    ]).pipe(Option.map(String)),
-    greeting: Option.liftPredicate(body, (bytes) => bytes.length >= 5 && bytes[0] === 0).pipe(
-      Option.map(
-        (bytes) =>
-          fromBinary(GetGreetingResponseSchema, bytes.subarray(5, 5 + bytes.readUInt32BE(1)))
-            .greeting,
+  Effect.sync(() => {
+    const field = (name: string) =>
+      Option.firstSomeOf([
+        Option.fromNullable(headers[name]),
+        Option.fromNullable(trailers[name]),
+      ]).pipe(Option.map(String));
+
+    return {
+      httpStatus: Option.fromNullable(headers[":status"]),
+      status: field("grpc-status"),
+      message: Option.map(field("grpc-message"), decodeURIComponent),
+      greeting: Option.liftPredicate(body, (bytes) => bytes.length >= 5 && bytes[0] === 0).pipe(
+        Option.map(
+          (bytes) =>
+            fromBinary(GetGreetingResponseSchema, bytes.subarray(5, 5 + bytes.readUInt32BE(1)))
+              .greeting,
+        ),
       ),
-    ),
-  }));
+    };
+  });
 
 export const send = ({
   protocol,
   authority,
   header = ":authority",
   name = "hostile",
+  deadline,
 }: RawRequest) =>
   Effect.gen(function* () {
     const session = yield* RawClient;
-    const stream = yield* Effect.sync(() =>
-      session.request({
-        ":method": "POST",
-        ":path": path,
-        [header]: authority,
-        "content-type": contentTypes[protocol],
-        ...(protocol === "grpc" ? { te: "trailers" } : {}),
-      }),
+    // A call that times out or is interrupted before its reply ends resets its stream with CANCEL.
+    // Node ignores close() on a stream that has already closed.
+    const stream = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        session.request({
+          ":method": "POST",
+          ":path": path,
+          ...(authority === undefined ? {} : { [header]: authority }),
+          "content-type": contentTypes[protocol],
+          ...(protocol === "grpc" ? { te: "trailers" } : {}),
+          ...(deadline === undefined ? {} : { "grpc-timeout": `${Duration.toMillis(deadline)}m` }),
+        }),
+      ),
+      (stream) => Effect.sync(() => stream.close(http2.constants.NGHTTP2_CANCEL)),
     );
     const response = yield* exchange(stream, requestBody(protocol, name)).pipe(
       Stream.runFold<Response, Update>(
@@ -144,4 +167,4 @@ export const send = ({
     );
 
     return yield* protocol === "connect" ? connectReply(response) : grpcReply(response);
-  }).pipe(Effect.timeout("5 seconds"));
+  }).pipe(Effect.scoped, Effect.timeout("5 seconds"));
