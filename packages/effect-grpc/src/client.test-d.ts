@@ -1,9 +1,10 @@
+// packages/effect-grpc/src/client.test-d.ts
 import { Context, Layer } from "effect";
 import { expectTypeOf, test } from "vitest";
 
 import * as Client from "./client.js";
 
-test("GrpcClientRuntime#makeExecutor should interfere config correctly", () => {
+test("GrpcClientConfig.makeTag gives each service a tag that only a layer for that service accepts", () => {
   type Service1 = "com.example.v1.HelloWorldAPI";
   type Service2 = "com.example.v1.PingPongAPI";
 

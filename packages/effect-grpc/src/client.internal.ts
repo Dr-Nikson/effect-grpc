@@ -166,8 +166,8 @@ function makeExecutorMethod<Shape extends GenServiceMethods>(
           "rpc.service": serviceDefinition.typeName,
           "rpc.method": method.name,
         },
-      })(function* (req: any, opts: T.RequestMeta) {
-        const baseHeaders = opts.headers ?? new Headers();
+      })(function* (req: any, opts?: T.RequestMeta) {
+        const baseHeaders = opts?.headers ?? new Headers();
         // Effect.fn runs this body inside the span it creates, so currentSpan cannot fail.
         const span = yield* Effect.orDie(Effect.currentSpan);
         const headers = injectTraceContext(span, baseHeaders);

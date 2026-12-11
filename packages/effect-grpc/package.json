@@ -51,7 +51,7 @@
     "generate:proto": "pnpm buf generate",
     "build": "pnpm run clean && pnpm run compile",
     "test": "pnpm run compile && pnpm run generate:proto && tsc --project tsconfig.test.json && vitest run --config vitest.config.ts",
-    "test:types": "vitest --typecheck.only --watch=false --config vitest.config.ts && node readme-check/check-readme.mjs",
+    "test:types": "pnpm run generate:proto && vitest --typecheck.only --watch=false --config vitest.config.ts && node readme-check/check-readme.mjs",
     "prepublishOnly": "cp ../../README.md ."
   },
   "dependencies": {
