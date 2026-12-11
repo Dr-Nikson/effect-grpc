@@ -53,7 +53,7 @@ describe("generated client calls", () => {
 });
 
 describe("GrpcClientRuntime.makeExecutor", () => {
-  it.scopedLive("makes an executor whose call without meta gets the reply", () =>
+  it.live("makes an executor whose call without meta gets the reply", () =>
     Effect.gen(function* () {
       const runtime = yield* EffectGrpcClient.GrpcClientRuntime;
       const config = yield* HelloWorldAPIConfigTag;
@@ -62,14 +62,16 @@ describe("GrpcClientRuntime.makeExecutor", () => {
       expect((yield* executor.getGreeting({ name: "Ada" })).greeting).toBe("Hello, Ada!");
     }).pipe(
       // The server enters the test's scope before the executor, so the scope stops it last.
-      Effect.provide(
-        Layer.extendScope(
-          Layer.merge(
-            clientConfig(HelloWorldAPIConfigTag),
-            EffectGrpcClient.liveGrpcClientRuntimeLayer(),
-          ).pipe(Layer.provide(helloWorldServer())),
+      (test) =>
+        Effect.flatMap(
+          Layer.build(
+            Layer.merge(
+              clientConfig(HelloWorldAPIConfigTag),
+              EffectGrpcClient.liveGrpcClientRuntimeLayer(),
+            ).pipe(Layer.provide(helloWorldServer())),
+          ),
+          (context) => Effect.provide(test, context),
         ),
-      ),
     ),
   );
 });

@@ -1,5 +1,5 @@
 // packages/effect-grpc/src/server.requests.test.ts
-import { Cause, Effect, ExecutionStrategy, Exit, Layer, Option, Scope } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, Option, Result, Scope } from "effect";
 
 import type { HandlerContext } from "@connectrpc/connect";
 import { Code } from "@connectrpc/connect";
@@ -225,7 +225,7 @@ describe("the request message limit", () => {
     limitsMessagesTo(5 * MiB).pipe(Effect.provide(echoing(freePort, { readMaxBytes: 5 * MiB }))),
   );
 
-  it.scopedLive.each([Number.NaN, 0, -1, 1.5, 2 ** 32, Number.POSITIVE_INFINITY])(
+  it.live.each([Number.NaN, 0, -1, 1.5, 2 ** 32, Number.POSITIVE_INFINITY])(
     "fails to build a server whose readMaxBytes is %s",
     (readMaxBytes) =>
       Effect.gen(function* () {
@@ -233,9 +233,9 @@ describe("the request message limit", () => {
           Effect.sandbox(Layer.build(echoServer(freePort, { readMaxBytes }))),
         );
 
-        expect(Option.map(Cause.dieOption(cause), Cause.isIllegalArgumentException)).toEqual(
-          Option.some(true),
-        );
+        expect(
+          Option.map(Result.getSuccess(Cause.findDefect(cause)), Cause.isIllegalArgumentError),
+        ).toEqual(Option.some(true));
       }),
   );
 });
@@ -270,28 +270,22 @@ describe("a server with two services", () => {
 // this one scoped test of it. It replaces the three timing-based checks that the 2026-11-25
 // decision on #84 dropped.
 describe("closing the server after it refused an oversized message", () => {
-  it.scopedLive(
-    "completes within 2 s while the generated client that sent it is still connected",
-    () =>
-      Effect.gen(function* () {
-        const serverScope = yield* Scope.fork(yield* Effect.scope, ExecutionStrategy.sequential);
-        const server = yield* Layer.buildWithScope(echoServer(), serverScope);
-        const client = yield* Layer.build(helloWorldClient).pipe(Effect.provide(server));
+  it.live("completes within 2 s while the generated client that sent it is still connected", () =>
+    Effect.gen(function* () {
+      const serverScope = yield* Scope.fork(yield* Effect.scope, "sequential");
+      const server = yield* Layer.buildWithScope(echoServer(), serverScope);
+      const client = yield* Layer.build(helloWorldClient).pipe(Effect.provide(server));
 
-        const refusal = yield* connectErrorOf(greet(nameFor(5 * MiB))).pipe(Effect.provide(client));
-        expect(Option.map(refusal, ({ code }) => code)).toEqual(
-          Option.some(Code.ResourceExhausted),
-        );
+      const refusal = yield* connectErrorOf(greet(nameFor(5 * MiB))).pipe(Effect.provide(client));
+      expect(Option.map(refusal, ({ code }) => code)).toEqual(Option.some(Code.ResourceExhausted));
 
-        // The stop runs in an uninterruptible finalizer, so the deadline must not wait for it.
-        const stopped = yield* Scope.close(serverScope, Exit.void).pipe(
-          Effect.disconnect,
-          Effect.timeoutOption("2 seconds"),
-        );
+      // The stop runs in an uninterruptible finalizer, so the deadline must not wait for it.
+      const stopping = yield* Effect.forkDetach(Scope.close(serverScope, Exit.void));
+      const stopped = yield* Fiber.join(stopping).pipe(Effect.timeoutOption("2 seconds"));
 
-        expect(Option.isSome(stopped), "the server stopped while its client stayed connected").toBe(
-          true,
-        );
-      }),
+      expect(Option.isSome(stopped), "the server stopped while its client stayed connected").toBe(
+        true,
+      );
+    }),
   );
 });

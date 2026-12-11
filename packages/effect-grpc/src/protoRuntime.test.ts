@@ -13,7 +13,7 @@ interface Outcome {
   readonly outcome: string;
   readonly getGreeting: effectProto.HelloWorldAPIService["getGreeting"];
   readonly contextTransformer?: () => Effect.Effect<unknown, GrpcException.GrpcException>;
-  readonly deadline?: Duration.DurationInput;
+  readonly deadline?: Duration.Input;
   readonly code: Code;
   readonly message: string;
 }
@@ -47,12 +47,19 @@ const sends = ({ code, message }: Outcome) => ({
   message: Option.some(message),
 });
 
-// How many pairs an interrupt leaves depends on how Effect's runtime unwinds it, so the matcher
-// pins the pairs, not the count.
-const deadlineMessage = expect.stringMatching(
-  /^Unknown error; Request was canceled(; Unknown error; Request was canceled)*$/,
-);
-
+/**
+ * An Effect 4 cause is a flat list of reasons, with no sequential or parallel structure and no empty
+ * node, so four rows send something else than they did on Effect 3:
+ * - A deadline expiry sends Aborted "Request was canceled". It sent Internal, with the message
+ *   "Unknown error; Request was canceled" five or six times in a row.
+ * - A typed failure with a dying finalizer sends Internal "Internal server error; Internal server
+ *   error". It sent Internal "typed failure; Internal server error". Effect 4 turns the typed
+ *   failure into a defect once the finalizer dies, and the server never sends what a defect holds.
+ * - Two typed failures in one cause send Internal "first; second". They sent Internal
+ *   "first | second".
+ * - A typed failure while concurrent work is interrupted sends its own status, NotFound "first". It
+ *   sent Internal "first | Unknown error; Request was canceled".
+ */
 const outcomes: ReadonlyArray<Outcome> = [
   {
     outcome: "a typed failure",
@@ -71,8 +78,8 @@ const outcomes: ReadonlyArray<Outcome> = [
     outcome: "a 50 ms deadline that expires while the handler runs",
     getGreeting: () => Effect.never,
     deadline: "50 millis",
-    code: Code.Internal,
-    message: deadlineMessage,
+    code: Code.Aborted,
+    message: "Request was canceled",
   },
   {
     outcome: "a typed failure with a dying finalizer",
@@ -81,7 +88,7 @@ const outcomes: ReadonlyArray<Outcome> = [
         Effect.ensuring(Effect.die(new Error("the finalizer died"))),
       ),
     code: Code.Internal,
-    message: "typed failure; Internal server error",
+    message: "Internal server error; Internal server error",
   },
   {
     outcome: "a throw inside a context transformer",
@@ -114,16 +121,25 @@ const outcomes: ReadonlyArray<Outcome> = [
     message: "Request was canceled",
   },
   {
-    outcome: "two typed failures in parallel",
+    outcome: "two typed failures in one cause",
     getGreeting: () =>
       Effect.failCause(
-        Cause.parallel(
+        Cause.combine(
           Cause.fail(GrpcException.create(Code.NotFound, "first")),
           Cause.fail(GrpcException.create(Code.AlreadyExists, "second")),
         ),
       ),
     code: Code.Internal,
-    message: "first | second",
+    message: "first; second",
+  },
+  {
+    outcome: "a typed failure while concurrent work is interrupted",
+    getGreeting: () =>
+      Effect.all([Effect.fail(GrpcException.create(Code.NotFound, "first")), Effect.never], {
+        concurrency: "unbounded",
+      }).pipe(Effect.as({})),
+    code: Code.NotFound,
+    message: "first",
   },
   {
     outcome: "an empty cause",
@@ -135,7 +151,7 @@ const outcomes: ReadonlyArray<Outcome> = [
 
 describe("what the server sends for each handler outcome", () => {
   outcomes.forEach((row) =>
-    it.scopedLive(row.outcome, () =>
+    it.live(row.outcome, () =>
       Effect.gen(function* () {
         const reply = yield* send({ protocol: "grpc", deadline: row.deadline });
 
@@ -148,7 +164,7 @@ describe("what the server sends for each handler outcome", () => {
 });
 
 describe("a call that the client cancels", () => {
-  it.scopedLive("interrupts the handler, and the connection serves the next call", () =>
+  it.live("interrupts the handler, and the connection serves the next call", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();
       const exited = yield* Deferred.make<Exit.Exit<unknown, unknown>>();
@@ -156,19 +172,19 @@ describe("a call that the client cancels", () => {
         getGreeting: (request, ctx) =>
           request.name === "cancelled" ?
             Deferred.succeed(started, undefined).pipe(
-              Effect.zipRight(Effect.never),
+              Effect.andThen(Effect.never),
               Effect.onExit((exit) => Deferred.succeed(exited, exit)),
             )
           : greeter.getGreeting(request, ctx),
       });
 
       yield* Effect.gen(function* () {
-        const call = yield* Effect.fork(send({ protocol: "grpc", name: "cancelled" }));
+        const call = yield* Effect.forkChild(send({ protocol: "grpc", name: "cancelled" }));
         yield* Deferred.await(started);
         yield* Fiber.interrupt(call);
 
         const handlerExit = yield* Deferred.await(exited).pipe(Effect.timeout("2 seconds"));
-        expect(Exit.isInterrupted(handlerExit), "the handler was interrupted").toBe(true);
+        expect(Exit.hasInterrupts(handlerExit), "the handler was interrupted").toBe(true);
         expect((yield* send({ protocol: "grpc", name: "Ada" })).greeting).toEqual(
           Option.some("Hello, Ada!"),
         );

@@ -1,5 +1,5 @@
 // packages/effect-grpc/src/testing/rawHttp2.ts
-import { Context, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Cause, Context, Duration, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 import http2 from "node:http2";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
@@ -19,7 +19,7 @@ export interface RawRequest {
   readonly header?: ":authority" | "host" | undefined;
   readonly name?: string;
   /** Sent as the request's `grpc-timeout`. */
-  readonly deadline?: Duration.DurationInput | undefined;
+  readonly deadline?: Duration.Input | undefined;
 }
 
 export interface RawReply {
@@ -31,12 +31,11 @@ export interface RawReply {
   readonly greeting: Option.Option<string>;
 }
 
-export class RawClient extends Context.Tag("@dr_nikson/effect-grpc/testing/RawClient")<
-  RawClient,
-  http2.ClientHttp2Session
->() {}
+export class RawClient extends Context.Service<RawClient, http2.ClientHttp2Session>()(
+  "@dr_nikson/effect-grpc/testing/RawClient",
+) {}
 
-export const rawClient: Layer.Layer<RawClient, never, TestServer> = Layer.scoped(
+export const rawClient: Layer.Layer<RawClient, never, TestServer> = Layer.effect(
   RawClient,
   Effect.flatMap(TestServer, ({ url }) =>
     Effect.acquireRelease(
@@ -74,26 +73,28 @@ interface Response {
 type Update = (response: Response) => Response;
 
 const exchange = (stream: http2.ClientHttp2Stream, body: Buffer): Stream.Stream<Update, Error> =>
-  Stream.asyncPush<Update, Error>(
-    (emit) =>
-      Effect.sync(() => {
-        stream
-          .on("response", (headers) => emit.single((response) => ({ ...response, headers })))
-          .on("trailers", (trailers) => emit.single((response) => ({ ...response, trailers })))
-          .on("data", (chunk: Buffer) =>
-            emit.single((response) => ({
-              ...response,
-              body: Buffer.concat([response.body, chunk]),
-            })),
-          )
-          .on("error", (error) => emit.fail(error))
-          .on("close", () => emit.end())
-          .end(body);
-      }),
-    { bufferSize: "unbounded" },
+  Stream.callback<Update, Error>((queue) =>
+    Effect.sync(() => {
+      stream
+        .on("response", (headers) =>
+          Queue.offerUnsafe(queue, (response) => ({ ...response, headers })),
+        )
+        .on("trailers", (trailers) =>
+          Queue.offerUnsafe(queue, (response) => ({ ...response, trailers })),
+        )
+        .on("data", (chunk: Buffer) =>
+          Queue.offerUnsafe(queue, (response) => ({
+            ...response,
+            body: Buffer.concat([response.body, chunk]),
+          })),
+        )
+        .on("error", (error) => Queue.failCauseUnsafe(queue, Cause.fail(error)))
+        .on("close", () => Queue.endUnsafe(queue))
+        .end(body);
+    }),
   );
 
-const ConnectBody = Schema.parseJson(
+const ConnectBody = Schema.fromJsonString(
   Schema.Struct({
     greeting: Schema.optional(Schema.String),
     code: Schema.optional(Schema.String),
@@ -102,12 +103,12 @@ const ConnectBody = Schema.parseJson(
 );
 
 const connectReply = ({ headers, body }: Response) =>
-  Schema.decodeUnknown(ConnectBody)(body.toString("utf8")).pipe(
+  Schema.decodeUnknownEffect(ConnectBody)(body.toString("utf8")).pipe(
     Effect.map(({ greeting, code, message }) => ({
-      httpStatus: Option.fromNullable(headers[":status"]),
-      status: Option.fromNullable(code),
-      message: Option.fromNullable(message),
-      greeting: Option.fromNullable(greeting),
+      httpStatus: Option.fromNullishOr(headers[":status"]),
+      status: Option.fromNullishOr(code),
+      message: Option.fromNullishOr(message),
+      greeting: Option.fromNullishOr(greeting),
     })),
   );
 
@@ -117,12 +118,12 @@ const grpcReply = ({ headers, trailers, body }: Response) =>
   Effect.sync(() => {
     const field = (name: string) =>
       Option.firstSomeOf([
-        Option.fromNullable(headers[name]),
-        Option.fromNullable(trailers[name]),
+        Option.fromNullishOr(headers[name]),
+        Option.fromNullishOr(trailers[name]),
       ]).pipe(Option.map(String));
 
     return {
-      httpStatus: Option.fromNullable(headers[":status"]),
+      httpStatus: Option.fromNullishOr(headers[":status"]),
       status: field("grpc-status"),
       message: Option.map(field("grpc-message"), decodeURIComponent),
       greeting: Option.liftPredicate(body, (bytes) => bytes.length >= 5 && bytes[0] === 0).pipe(
@@ -161,7 +162,7 @@ export const send = ({
     );
     const response = yield* exchange(stream, requestBody(protocol, name)).pipe(
       Stream.runFold<Response, Update>(
-        { headers: {}, trailers: {}, body: Buffer.alloc(0) },
+        () => ({ headers: {}, trailers: {}, body: Buffer.alloc(0) }),
         (current, update) => update(current),
       ),
     );

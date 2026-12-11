@@ -1,14 +1,14 @@
 // packages/effect-grpc/src/tracing.test.ts
 import { Context, Duration, Effect, Layer, Option, Schedule } from "effect";
 
-import { NodeSdk } from "@effect/opentelemetry";
+import * as NodeSdk from "@effect/opentelemetry/NodeSdk";
 import { describe, expect, it } from "@effect/vitest";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 
 import { greet, helloWorld } from "./testing/harness.js";
 
-class SpanExporter extends Context.Tag("SpanExporter")<SpanExporter, InMemorySpanExporter>() {}
+class SpanExporter extends Context.Service<SpanExporter, InMemorySpanExporter>()("SpanExporter") {}
 
 const tracing = NodeSdk.layer(
   Effect.map(SpanExporter, (exporter) => ({
@@ -24,12 +24,12 @@ const clientSpanName = `GrpcClient.makeUnaryRequest(${serverSpanName})`;
 const finishedSpan = (name: string) =>
   Effect.flatMap(SpanExporter, (exporter) =>
     Effect.suspend(() =>
-      Effect.fromNullable(exporter.getFinishedSpans().find((span) => span.name === name)),
+      Effect.fromNullishOr(exporter.getFinishedSpans().find((span) => span.name === name)),
     ),
   ).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("5 seconds"));
 
 const parentOf = (span: ReadableSpan) =>
-  Option.fromNullable(span.parentSpanContext).pipe(Option.map(({ spanId }) => spanId));
+  Option.fromNullishOr(span.parentSpanContext).pipe(Option.map(({ spanId }) => spanId));
 
 describe("OpenTelemetry tracing", () => {
   it.live(
